@@ -13,6 +13,7 @@ typedef struct {
 typedef struct {
     unsigned width, height, pitch, frames, errors, restores;
     unsigned uploads, batches;
+    unsigned arenaBytes, usedBytes, evictions, reduced, mapUploads, zClears, mapsUsed;
     unsigned caps1, caps2, ram, asic, revision;
     char version[48];
 } CIF_Stats;
@@ -25,12 +26,29 @@ typedef struct {
     const unsigned short *texels;
     unsigned revision;
 } CIF_Page;
+/* Caller-assigned ids 1..CIF_MAX_TEXTURES remain stable until FreeTextures.
+   Input images are power-of-two ARGB1555, owned by the caller. */
+#define CIF_MAX_TEXTURES 4096
+typedef struct {
+    const unsigned short *texels;
+    unsigned id, revision;
+    unsigned width, height;
+} CIF_Texture;
+enum {
+    CIF_DEPTH = 1, CIF_WRITE_DEPTH = 2, CIF_EQUAL = 4,
+    CIF_LINEAR = 8, CIF_MASKED = 16, CIF_MODULATE = 32,
+    CIF_PERSPECTIVE = 64
+};
+enum { CIF_OPAQUE, CIF_ALPHA, CIF_MULTIPLY, CIF_ADD };
 typedef struct {
     const CIF_Vertex *vertices;
     unsigned count;
-    int page; /* -1 for untextured triangles */
+    int page; /* -1 for vertex colour or a standalone texture */
     int blend;
+    const CIF_Texture *texture; /* page must be -1 */
+    unsigned flags;
 } CIF_Batch;
+void CIF_FreeTextures(CIF_Device *device);
 int CIF_PresentBatches(CIF_Device *device, unsigned rgb, const CIF_Page *pages,
                        const CIF_Batch *batches, unsigned total, unsigned short *pixels, int *is565);
 

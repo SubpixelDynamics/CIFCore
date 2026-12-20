@@ -13,6 +13,7 @@ typedef struct {
     C3D_HTX handle;
     unsigned revision;
 } Resident;
+#include "cache.h"
 struct CIF_Device {
     CIF_Log log;
     CIF_Stats stats;
@@ -35,6 +36,9 @@ struct CIF_Device {
     ATI3DCIF_TextureReg_t TextureReg;
     ATI3DCIF_TextureUnreg_t TextureUnreg;
     Resident slots[CIF_PAGE_COUNT];
+    LPDIRECTDRAWSURFACE z;
+    int manualZ;
+    MapCache cache;
 };
 
 static CIF_Device singleton;
@@ -88,9 +92,14 @@ void CIF_Close(CIF_Device *d)
     int i;
     if (!d) return;
     if (d->context) d->ContextDestroy(d->context);
+    CIF_FreeTextures(d);
     for (i=0;i<CIF_PAGE_COUNT;i++)
         if (d->slots[i].handle) d->TextureUnreg(d->slots[i].handle);
     if (d->initialized) d->Term();
+    if (d->z) {
+        d->back->lpVtbl->DeleteAttachedSurface(d->back,0,d->z);
+        d->z->lpVtbl->Release(d->z);
+    }
     for (i=0;i<CIF_PAGE_COUNT;i++)
         if (d->slots[i].surface) d->slots[i].surface->lpVtbl->Release(d->slots[i].surface);
     if (d->back) d->back->lpVtbl->Release(d->back);
@@ -194,6 +203,8 @@ const CIF_Stats *CIF_GetStats(const CIF_Device *d)
 }
 
 #define STATE(id,value) CHECK(#id, d->ContextSetState(d->context, C3D_ERS_##id, &(value)))
+#include "cache.inc"
+#include "depth.inc"
 int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count)
 {
     return CIF_PresentCapture(d, rgb, v, count, NULL, NULL);
@@ -271,7 +282,11 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     C3D_ETLIGHT light = C3D_ETL_NONE;
     C3D_BOOL off = 0;
     C3D_PVOID list[192];
-    unsigned i, n, b, mask=0;
+    unsigned i, n, b, mask=0, flags=0, previous=~0u;
+    int textured=0, depth=0, blend=-1;
+    C3D_EZMODE zmode;
+    C3D_EZCMP cmp;
+    C3D_ETPERSPCOR perspective=C3D_ETPC_THREE;
     C3D_HTX handle = NULL;
     C3D_BOOL enabled = 0;
     C3D_ETEXFILTER filter = C3D_ETFILT_MINPNT_MAGPNT;
@@ -281,10 +296,17 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     if (d->front->lpVtbl->IsLost(d->front)==DDERR_SURFACELOST) {
         CHECK("restore", d->front->lpVtbl->Restore(d->front))
         ++d->stats.restores;
+        if (!flushMaps(d)) return 0;
         for (i=0;i<CIF_PAGE_COUNT;++i) d->slots[i].revision=0;
     }
     for (b=0;b<total;++b) {
+        if (batches[b].flags&CIF_DEPTH) depth=1;
+        if (batches[b].texture || batches[b].page>=0) textured=1;
+    }
+    if (depth && !makeDepth(d)) return 0;
+    for (b=0;b<total;++b) {
         int p=batches[b].page;
+        if (p>=0 && batches[b].texture) return 0;
         if (!batches[b].vertices || !batches[b].count || batches[b].count%3 ||
             p < -1 || p>=CIF_PAGE_COUNT) return 0;
         if (p>=0 && !(mask & (1u<<p))) {
@@ -293,6 +315,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
             mask |= 1u<<p;
         }
     }
+    if (!prepareMaps(d,batches,total)) return 0;
     ZeroMemory(&fx, sizeof(fx));
     fx.dwSize = sizeof(fx);
     fx.dwFillColor = (rgb & 255) >> 3;
@@ -316,13 +339,15 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     STATE(SURF_DRAW_PTR, desc.lpSurface)
     STATE(SURF_DRAW_PITCH, d->stats.pitch)
     STATE(SURF_DRAW_PF, d->format)
+    if (depth && !bindDepth(d)) return 0;
+    if (depth) { STATE(TMAP_PERSP_COR,perspective) }
     STATE(SURF_VPORT, viewport)
     STATE(VERTEX_TYPE, vertex)
     if (d->stats.caps1 & C3D_CAPS1_SCISSOR) {
         STATE(SURF_SCISSOR, viewport)
     }
     if (d->stats.caps1 & C3D_CAPS1_DITHER_EN) {
-        C3D_BOOL dither = mask==0;
+        C3D_BOOL dither = !textured;
         STATE(DITHER_EN, dither)
     }
     CHECK("RenderBegin", d->RenderBegin(d->context))
@@ -333,29 +358,58 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     DRAW_STATE(TMAP_LIGHT, light)
     DRAW_STATE(ALPHA_SRC, src)
     DRAW_STATE(ALPHA_DST, dst)
-    if (mask) {
-        DRAW_STATE(TMAP_FILTER, filter)
-    }
     result=0;
     for (b=0;b<total;++b) {
-        const CIF_Vertex *v=batches[b].vertices;
-        unsigned count=batches[b].count;
-        int p=batches[b].page;
-        if (mask) {
-            enabled=p>=0;
-            handle=enabled ? d->slots[p].handle : NULL;
-            op=!enabled ? C3D_ETEXOP_NONE :
-                (d->format==C3D_EPF_RGB1555 ? C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
-            DRAW_STATE(TMAP_SELECT, handle)
-            DRAW_STATE(TMAP_EN, enabled)
-            DRAW_STATE(TMAP_TEXOP, op)
+        const CIF_Batch *batch=&batches[b];
+        const CIF_Vertex *v=batch->vertices;
+        unsigned count=batch->count;
+        int p=batch->page;
+        unsigned changed;
+        flags=batch->flags;
+        changed=b ? flags^previous : ~0u;
+        if (textured) {
+            C3D_HTX next=batch->texture ? d->cache.slots[batch->texture->id].handle :
+                         p>=0 ? d->slots[p].handle : NULL;
+            C3D_BOOL on=next!=NULL;
+            if (handle!=next) {
+                handle=next;
+                DRAW_STATE(TMAP_SELECT,handle)
+            }
+            if (enabled!=on) {
+                enabled=on;
+                DRAW_STATE(TMAP_EN,enabled)
+            }
+            if (changed&CIF_LINEAR) {
+                filter=(flags&CIF_LINEAR) ? C3D_ETFILT_MIN2BY2_MAG2BY2 : C3D_ETFILT_MINPNT_MAGPNT;
+                DRAW_STATE(TMAP_FILTER,filter)
+            }
+            if (changed&CIF_MASKED) {
+                op=!(flags&CIF_MASKED) ? C3D_ETEXOP_NONE :
+                    (d->format==C3D_EPF_RGB1555 ? C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
+                DRAW_STATE(TMAP_TEXOP,op)
+            }
+            if (changed&CIF_MODULATE) {
+                light=(flags&CIF_MODULATE) ? C3D_ETL_MODULATE : C3D_ETL_NONE;
+                DRAW_STATE(TMAP_LIGHT,light)
+            }
         }
-        if (batches[b].blend || src!=C3D_EASRC_ONE) {
-            src=batches[b].blend ? C3D_EASRC_SRCALPHA : C3D_EASRC_ONE;
-            dst=batches[b].blend ? C3D_EADST_INVSRCALPHA : C3D_EADST_ZERO;
+        if (d->z && (changed&(CIF_DEPTH|CIF_WRITE_DEPTH|CIF_EQUAL))) {
+            zmode=!(flags&CIF_DEPTH) ? C3D_EZMODE_OFF :
+                (flags&CIF_WRITE_DEPTH) ? C3D_EZMODE_TESTON_WRITEZ : C3D_EZMODE_TESTON;
+            cmp=(flags&CIF_EQUAL) ? C3D_EZCMP_EQUAL : C3D_EZCMP_LEQUAL;
+            DRAW_STATE(Z_CMP_FNC,cmp)
+            DRAW_STATE(Z_MODE,zmode)
+        }
+        if (blend!=batch->blend && (blend>0 || batch->blend)) {
+            src=batch->blend==CIF_ALPHA ? C3D_EASRC_SRCALPHA :
+                batch->blend==CIF_MULTIPLY ? C3D_EASRC_DSTCLR : C3D_EASRC_ONE;
+            dst=batch->blend==CIF_ALPHA ? C3D_EADST_INVSRCALPHA :
+                batch->blend==CIF_ADD ? C3D_EADST_ONE : C3D_EADST_ZERO;
             DRAW_STATE(ALPHA_SRC, src)
             DRAW_STATE(ALPHA_DST, dst)
         }
+        blend=batch->blend;
+        previous=flags;
         while (count) {
             n = count > 192 ? 192 : count;
             for (i=0; i<n; ++i) list[i] = (void *)&v[i];
@@ -367,7 +421,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         }
         if (result) break;
     }
-    if (mask) {
+    if (textured) {
         LONG drawResult=result;
         handle=NULL;
         DRAW_STATE(TMAP_SELECT, handle)
@@ -408,6 +462,8 @@ int CIF_PresentCapture(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigne
     batch.count=count;
     batch.page=-1;
     batch.blend=0;
+    batch.flags=0;
+    batch.texture=NULL;
     return CIF_PresentBatches(d,rgb,NULL,&batch,1,pixels,is565);
 }
 

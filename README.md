@@ -39,14 +39,25 @@ completed surface after RenderEnd and before Flip into caller-owned storage.
 The implementation follows CIFDrv's device setup order, three export forms,
 pixel pitch conversion, per-frame target binding and flip-chain handling.
 There is no dependency on CIFDrv. CIF_PresentBatches draws ordered triangle
-lists with opaque or source-alpha blending. Page -1 selects vertex colour.
+lists with opaque, source-alpha, multiplicative or additive blending.
+Page -1 selects vertex colour when the standalone texture pointer is null.
 The caller owns three optional 512x512 ARGB1555 pages and increments a nonzero
 revision on edits. Each referenced page uses 512 KiB of DirectDraw video
 memory. Registrations are refreshed before RenderBegin and detached before
 RenderEnd. RGB555 uses alpha masking. The RGB565 path reserves black for
 chroma key transparency. The caller clips geometry before submission.
-Quake2-CIF/test.cmd
-exercises the library through a hidden renderer and simulated drivers.
+For standalone textures provide stable ids and dimensions, a nonzero
+revision and tightly packed power-of-two ARGB1555 texels (up to 1024 per
+side). Edit the revision when pixels change. Call CIF_FreeTextures between
+levels before reusing ids. A DirectDraw video surface holds the registered
+maps. The cache pins this frame's requests, evicts older registrations,
+repacks on fragmentation and can downsample the largest visible maps to fit.
+Check arenaBytes, usedBytes, mapUploads, evictions and reduced for pressure.
+Depth batches allocate a separate 16-bit Z target. Clip to the viewport
+before submission. Use screen-space x/y, z in [0,65535], w=1/distance
+and s=u*w, t=v*w for perspective texturing. Use w=1 for 2D.
+
+Quake2-CIF/test.cmd exercises the library through a hidden renderer and simulated drivers.
 
 The ATI header and runtime remain external. Review SDK terms and source
 provenance before distributing the library. No SDK files are included.
