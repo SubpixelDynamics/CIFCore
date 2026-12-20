@@ -8,6 +8,11 @@
 
 typedef char check_vertex[sizeof(CIF_Vertex)==40 && sizeof(C3D_VTCF)==40 ? 1 : -1];
 typedef HRESULT (WINAPI *CreateDD)(GUID *, LPDIRECTDRAW *, IUnknown *);
+typedef struct {
+    LPDIRECTDRAWSURFACE surface;
+    C3D_HTX handle;
+    unsigned revision;
+} Resident;
 struct CIF_Device {
     CIF_Log log;
     CIF_Stats stats;
@@ -27,6 +32,9 @@ struct CIF_Device {
     ATI3DCIF_RenderBegin_t RenderBegin;
     ATI3DCIF_RenderEnd_t RenderEnd;
     ATI3DCIF_RenderPrimList_t RenderPrimList;
+    ATI3DCIF_TextureReg_t TextureReg;
+    ATI3DCIF_TextureUnreg_t TextureUnreg;
+    Resident slots[CIF_PAGE_COUNT];
 };
 
 static CIF_Device singleton;
@@ -77,9 +85,14 @@ static void version(CIF_Device *d)
 
 void CIF_Close(CIF_Device *d)
 {
+    int i;
     if (!d) return;
     if (d->context) d->ContextDestroy(d->context);
+    for (i=0;i<CIF_PAGE_COUNT;i++)
+        if (d->slots[i].handle) d->TextureUnreg(d->slots[i].handle);
     if (d->initialized) d->Term();
+    for (i=0;i<CIF_PAGE_COUNT;i++)
+        if (d->slots[i].surface) d->slots[i].surface->lpVtbl->Release(d->slots[i].surface);
     if (d->back) d->back->lpVtbl->Release(d->back);
     if (d->front) d->front->lpVtbl->Release(d->front);
     if (d->mode) d->dd->lpVtbl->RestoreDisplayMode(d->dd);
@@ -126,6 +139,8 @@ CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log)
     LOAD(RenderBegin,4)
     LOAD(RenderEnd,0)
     LOAD(RenderPrimList,8)
+    LOAD(TextureReg,8)
+    LOAD(TextureUnreg,4)
     version(d);
     d->drawDLL = LoadLibraryA(DRAW_DRIVER);
     if (!d->drawDLL) { failure(d, DRAW_DRIVER, GetLastError()); goto fail; }
@@ -184,7 +199,65 @@ int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count
     return CIF_PresentCapture(d, rgb, v, count, NULL, NULL);
 }
 
-static int submit(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count,
+/* A registration refers to VRAM directly. Never change or release it inside
+   RenderBegin/RenderEnd. The CPU page survives surface loss. */
+static int upload(CIF_Device *d, Resident *slot, const CIF_Page *page)
+{
+    DDSURFACEDESC desc;
+    C3D_TMAP map;
+    LONG result;
+    unsigned i;
+    WORD *dst;
+    int lost = slot->surface && slot->surface->lpVtbl->IsLost(slot->surface)==DDERR_SURFACELOST;
+    if (!lost && slot->handle && slot->revision==page->revision) return 1;
+    if (slot->handle) {
+        CHECK("TextureUnreg", d->TextureUnreg(slot->handle))
+        slot->handle = NULL;
+    }
+    if (lost) {
+        CHECK("texture restore", slot->surface->lpVtbl->Restore(slot->surface))
+    }
+    if (!slot->surface) {
+        ZeroMemory(&desc,sizeof(desc));
+        desc.dwSize=sizeof(desc);
+        desc.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT;
+        desc.dwWidth=desc.dwHeight=CIF_PAGE_SIZE;
+        desc.ddsCaps.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY;
+        CHECK("texture surface",d->dd->lpVtbl->CreateSurface(d->dd,&desc,&slot->surface,NULL))
+    }
+    ZeroMemory(&desc,sizeof(desc));
+    desc.dwSize=sizeof(desc);
+    CHECK("texture lock",slot->surface->lpVtbl->Lock(slot->surface,NULL,&desc,DDLOCK_WAIT,NULL))
+    dst=(WORD *)desc.lpSurface;
+    if (!dst || desc.lPitch<CIF_PAGE_SIZE*2) {
+        slot->surface->lpVtbl->Unlock(slot->surface,NULL);
+        failure(d,"texture pitch",desc.lPitch);
+        return 0;
+    }
+    /* CIF takes a contiguous map with no pitch argument. */
+    if (d->format==C3D_EPF_RGB1555)
+        CopyMemory(dst,page->texels,CIF_PAGE_SIZE*CIF_PAGE_SIZE*2);
+    else for (i=0;i<CIF_PAGE_SIZE*CIF_PAGE_SIZE;++i) {
+        WORD c=page->texels[i];
+        WORD rgb=(WORD)(((c&0x7fe0)<<1)|(c&31)|((c>>4)&32));
+        dst[i]=(c&0x8000) ? (rgb ? rgb : 1) : 0;
+    }
+    CHECK("texture unlock",slot->surface->lpVtbl->Unlock(slot->surface,NULL))
+    ZeroMemory(&map,sizeof(map));
+    map.u32Size=sizeof(map);
+    map.apvLevels[0]=dst;
+    map.u32MaxMapXSizeLg2=map.u32MaxMapYSizeLg2=9;
+    map.eTexFormat=d->format==C3D_EPF_RGB1555 ? C3D_ETF_RGB1555 : C3D_ETF_RGB565;
+    CHECK("TextureReg",d->TextureReg(&map,&slot->handle))
+    if (!slot->handle) { failure(d,"texture handle",0); return 0; }
+    slot->revision=page->revision;
+    ++d->stats.uploads;
+    return 1;
+fail:
+    return 0;
+}
+
+static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches, unsigned total,
                        unsigned short *pixels, int *is565)
 {
     DDSURFACEDESC desc;
@@ -198,12 +271,27 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned cou
     C3D_ETLIGHT light = C3D_ETL_NONE;
     C3D_BOOL off = 0;
     C3D_PVOID list[192];
-    unsigned i, n;
+    unsigned i, n, b, mask=0;
+    C3D_HTX handle = NULL;
+    C3D_BOOL enabled = 0;
+    C3D_ETEXFILTER filter = C3D_ETFILT_MINPNT_MAGPNT;
+    C3D_ETEXOP op;
     LONG result, end;
-    if (!d || !d->context || !v || !count || count%3) return 0;
+    if (!d || !d->context || (total && !batches)) return 0;
     if (d->front->lpVtbl->IsLost(d->front)==DDERR_SURFACELOST) {
         CHECK("restore", d->front->lpVtbl->Restore(d->front))
         ++d->stats.restores;
+        for (i=0;i<CIF_PAGE_COUNT;++i) d->slots[i].revision=0;
+    }
+    for (b=0;b<total;++b) {
+        int p=batches[b].page;
+        if (!batches[b].vertices || !batches[b].count || batches[b].count%3 ||
+            p < -1 || p>=CIF_PAGE_COUNT) return 0;
+        if (p>=0 && !(mask & (1u<<p))) {
+            if (!pages || !pages[p].texels || !pages[p].revision ||
+                !upload(d,&d->slots[p],&pages[p])) return 0;
+            mask |= 1u<<p;
+        }
     }
     ZeroMemory(&fx, sizeof(fx));
     fx.dwSize = sizeof(fx);
@@ -233,6 +321,10 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned cou
     if (d->stats.caps1 & C3D_CAPS1_SCISSOR) {
         STATE(SURF_SCISSOR, viewport)
     }
+    if (d->stats.caps1 & C3D_CAPS1_DITHER_EN) {
+        C3D_BOOL dither = mask==0;
+        STATE(DITHER_EN, dither)
+    }
     CHECK("RenderBegin", d->RenderBegin(d->context))
 #define DRAW_STATE(id,value) if ((result = d->ContextSetState(d->context,C3D_ERS_##id,&(value))) != 0) { failure(d,#id,result); d->RenderEnd(); return 0; }
     DRAW_STATE(PRIM_TYPE, prim)
@@ -241,15 +333,48 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned cou
     DRAW_STATE(TMAP_LIGHT, light)
     DRAW_STATE(ALPHA_SRC, src)
     DRAW_STATE(ALPHA_DST, dst)
-#undef DRAW_STATE
-    while (count) {
-        n = count > 192 ? 192 : count;
-        for (i=0; i<n; ++i) list[i] = (void *)&v[i];
-        result = d->RenderPrimList(list, n);
-        if (result) break;
-        v += n;
-        count -= n;
+    if (mask) {
+        DRAW_STATE(TMAP_FILTER, filter)
     }
+    result=0;
+    for (b=0;b<total;++b) {
+        const CIF_Vertex *v=batches[b].vertices;
+        unsigned count=batches[b].count;
+        int p=batches[b].page;
+        if (mask) {
+            enabled=p>=0;
+            handle=enabled ? d->slots[p].handle : NULL;
+            op=!enabled ? C3D_ETEXOP_NONE :
+                (d->format==C3D_EPF_RGB1555 ? C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
+            DRAW_STATE(TMAP_SELECT, handle)
+            DRAW_STATE(TMAP_EN, enabled)
+            DRAW_STATE(TMAP_TEXOP, op)
+        }
+        if (batches[b].blend || src!=C3D_EASRC_ONE) {
+            src=batches[b].blend ? C3D_EASRC_SRCALPHA : C3D_EASRC_ONE;
+            dst=batches[b].blend ? C3D_EADST_INVSRCALPHA : C3D_EADST_ZERO;
+            DRAW_STATE(ALPHA_SRC, src)
+            DRAW_STATE(ALPHA_DST, dst)
+        }
+        while (count) {
+            n = count > 192 ? 192 : count;
+            for (i=0; i<n; ++i) list[i] = (void *)&v[i];
+            result = d->RenderPrimList(list, n);
+            if (result) break;
+            ++d->stats.batches;
+            v += n;
+            count -= n;
+        }
+        if (result) break;
+    }
+    if (mask) {
+        LONG drawResult=result;
+        handle=NULL;
+        DRAW_STATE(TMAP_SELECT, handle)
+        DRAW_STATE(TMAP_EN, off)
+        result=drawResult;
+    }
+#undef DRAW_STATE
     end = d->RenderEnd();
     if (result) failure(d, "RenderPrimList", result);
     if (end) failure(d, "RenderEnd", end);
@@ -278,10 +403,21 @@ fail:
 int CIF_PresentCapture(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count,
                        unsigned short *pixels, int *is565)
 {
+    CIF_Batch batch;
+    batch.vertices=v;
+    batch.count=count;
+    batch.page=-1;
+    batch.blend=0;
+    return CIF_PresentBatches(d,rgb,NULL,&batch,1,pixels,is565);
+}
+
+int CIF_PresentBatches(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches,
+                       unsigned total, unsigned short *pixels, int *is565)
+{
     unsigned previous = _controlfp(0, 0);
     int ok;
     _controlfp(_PC_53 | _RC_NEAR, _MCW_PC | _MCW_RC);
-    ok = submit(d, rgb, v, count, pixels, is565);
+    ok = submit(d, rgb, pages, batches, total, pixels, is565);
     _controlfp(previous, _MCW_PC | _MCW_RC);
     return ok;
 }
