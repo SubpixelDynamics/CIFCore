@@ -82,5 +82,22 @@ driver's palette storage. Run `test.cmd` for the container tests.
 
 Quake2-CIF/test.cmd exercises the library through a hidden renderer and simulated drivers.
 
+### Optional comparison against CIFDrv
+
+`tests\cifdrv-parity.cmd` accepts an unmodified CIFDrv source snapshot
+and one or more directories containing converted .VQT files. The test
+compiles the original CifLoadVQT using CIFDrv's cache test stubs and
+compares dimensions, masks, all 1,024 codebook words, and every mip
+index byte against CIFCore. The reference used here is
+`84ca77d483dae43b815c4e90564bf88f1fa440d7`. No SDK or game files
+are copied into the repository.
+
+An engine using this reader owns the source block, file I/O, mip selection,
+aligned staging and driver registration. Copy the selected index data before
+releasing the block. In the VC6 /MD builds of Unreal 225f, 226f and UT, use
+`CIFCore_MD.lib` and include `cifvq.h` from C++. The interface already has
+C linkage. The existing engine actor, texture cache, DirectDraw and
+presentation code can remain unchanged.
+
 The ATI header and runtime remain external. Review SDK terms and source
 provenance before distributing the library. No SDK files are included.
