@@ -8,7 +8,13 @@ callback and pre-clipped Gouraud triangles. No engine SDK is required.
 ## Build
 
 Run `build.cmd` from a Windows command prompt. The result is
-`build\CIFCore_MT.lib` for VC6 SP6 /MT. Override these environment variables
+a pair of VC6 SP6 archives, `build\CIFCore_MT.lib` for /MT and
+`build\CIFCore_MD.lib` for /MD. Match the consumer's runtime.
+The VQT parser is a separate object in both archives. Linking only
+`CIF_DecodeVQT` or `CIF_ParseVQT` requires no display driver, window,
+DirectDraw, or version.lib. The former reports detailed format errors.
+The latter returns a boolean. Both leave output untouched on failure.
+Override these environment variables
 when the dependencies are located elsewhere.
 
 | Variable | Default relative to this repo |

@@ -14,6 +14,18 @@ typedef struct {
     unsigned short codebook[1024];
 } CIF_VQ;
 
+/* Detailed errors let a caller preserve its existing file diagnostics.
+   No buffers are allocated. On failure the output remains unchanged. */
+typedef enum {
+    CIF_VQT_OK = 0,
+    CIF_VQT_BAD_TAG = 1,
+    CIF_VQT_BAD_DIMENSIONS = 2,
+    CIF_VQT_BAD_MIPS = 3,
+    CIF_VQT_BAD_LENGTH = 4,
+    CIF_VQT_BAD_ARGUMENT = 5
+} CIF_VQTStatus;
+CIF_VQTStatus CIF_DecodeVQT(CIF_VQ *vq,const void *data,unsigned length);
+/* Convenience wrapper returns nonzero on success. */
 int CIF_ParseVQT(CIF_VQ *vq,const void *data,unsigned length);
 #ifdef __cplusplus
 }
