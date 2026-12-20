@@ -408,10 +408,11 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
                 DRAW_STATE(TMAP_LIGHT,light)
             }
         }
-        if (d->z && (changed&(CIF_DEPTH|CIF_WRITE_DEPTH|CIF_EQUAL))) {
+        if (d->z && (changed&(CIF_DEPTH|CIF_WRITE_DEPTH|CIF_EQUAL|CIF_DEPTH_ALWAYS))) {
             zmode=!(flags&CIF_DEPTH) ? C3D_EZMODE_OFF :
                 (flags&CIF_WRITE_DEPTH) ? C3D_EZMODE_TESTON_WRITEZ : C3D_EZMODE_TESTON;
-            cmp=(flags&CIF_EQUAL) ? C3D_EZCMP_EQUAL : C3D_EZCMP_LEQUAL;
+            cmp=(flags&CIF_DEPTH_ALWAYS) ? C3D_EZCMP_ALWAYS :
+                (flags&CIF_EQUAL) ? C3D_EZCMP_EQUAL : C3D_EZCMP_LEQUAL;
             DRAW_STATE(Z_CMP_FNC,cmp)
             DRAW_STATE(Z_MODE,zmode)
         }

@@ -40,7 +40,7 @@ typedef struct {
 enum {
     CIF_DEPTH = 1, CIF_WRITE_DEPTH = 2, CIF_EQUAL = 4,
     CIF_LINEAR = 8, CIF_MASKED = 16, CIF_MODULATE = 32,
-    CIF_PERSPECTIVE = 64
+    CIF_PERSPECTIVE = 64, CIF_DEPTH_ALWAYS = 128
 };
 enum { CIF_OPAQUE, CIF_ALPHA, CIF_MULTIPLY, CIF_ADD };
 typedef struct {

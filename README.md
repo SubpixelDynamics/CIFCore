@@ -67,6 +67,9 @@ index or RGB data copied to the arena, excluding palettes and HUD pages.
 Depth batches allocate a separate 16-bit Z target. Clip to the viewport
 before submission. Use screen-space x/y, z in [0,65535], w=1/distance
 and s=u*w, t=v*w for perspective texturing. Use w=1 for 2D.
+For an inset view, draw two flat triangles covering that rectangle with
+`CIF_DEPTH | CIF_WRITE_DEPTH | CIF_DEPTH_ALWAYS` and Z=65535 before
+submitting the inset geometry. This resets the covered Z values in order.
 
 Optional VQ textures use `CIF_ParseVQT` from cifvq.h. The reader accepts
 linear 0tqv and 1tqv files, checks the exact length and contiguous chain,
