@@ -52,7 +52,12 @@ side). Edit the revision when pixels change. Call CIF_FreeTextures between
 levels before reusing ids. A DirectDraw video surface holds the registered
 maps. The cache pins this frame's requests, evicts older registrations,
 repacks on fragmentation and can downsample the largest visible maps to fit.
+If a new HUD page cannot be allocated, the renderer frees the level
+arena and retries the HUD allocation before rebuilding the arena.
 Check arenaBytes, usedBytes, mapUploads, evictions and reduced for pressure.
+An eviction counts a texture unregistration including a revised lightmap.
+A reduction counts one resolution step on one frame. mapBytes counts
+index or RGB data copied to the arena, excluding palettes and HUD pages.
 Depth batches allocate a separate 16-bit Z target. Clip to the viewport
 before submission. Use screen-space x/y, z in [0,65535], w=1/distance
 and s=u*w, t=v*w for perspective texturing. Use w=1 for 2D.

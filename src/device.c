@@ -240,7 +240,15 @@ static int upload(CIF_Device *d, Resident *slot, const CIF_Page *page)
         desc.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT;
         desc.dwWidth=desc.dwHeight=CIF_PAGE_SIZE;
         desc.ddsCaps.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY;
-        CHECK("texture surface",d->dd->lpVtbl->CreateSurface(d->dd,&desc,&slot->surface,NULL))
+        result=d->dd->lpVtbl->CreateSurface(d->dd,&desc,&slot->surface,NULL);
+        if (result && d->cache.surface) {
+            /* A new HUD page may no longer fit beside the current arena.
+               All level textures have CPU backing. Rebuild the arena in
+               the remaining video memory before starting this frame. */
+            CIF_FreeTextures(d);
+            result=d->dd->lpVtbl->CreateSurface(d->dd,&desc,&slot->surface,NULL);
+        }
+        if (result || !slot->surface) { failure(d,"texture surface",result); return 0; }
     }
     ZeroMemory(&desc,sizeof(desc));
     desc.dwSize=sizeof(desc);

@@ -35,6 +35,7 @@ void CIF_FreeTextures(CIF_Device *d)
     d->cache.surface->lpVtbl->Release(d->cache.surface);
     memset(&d->cache,0,sizeof(d->cache));
     d->stats.arenaBytes=d->stats.usedBytes=d->stats.mapsUsed=0;
+    d->stats.vqUsed=d->stats.visibleBytes=0;
 }
 
 static int arena(CIF_Device *d)
