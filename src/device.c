@@ -35,6 +35,9 @@ struct CIF_Device {
     ATI3DCIF_RenderPrimList_t RenderPrimList;
     ATI3DCIF_TextureReg_t TextureReg;
     ATI3DCIF_TextureUnreg_t TextureUnreg;
+    ATI3DCIF_TexturePaletteCreate_t PaletteCreate;
+    ATI3DCIF_TexturePaletteDestroy_t PaletteDestroy;
+    int noVQ;
     Resident slots[CIF_PAGE_COUNT];
     LPDIRECTDRAWSURFACE z;
     int manualZ;
@@ -150,6 +153,9 @@ CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log)
     LOAD(RenderPrimList,8)
     LOAD(TextureReg,8)
     LOAD(TextureUnreg,4)
+    d->PaletteCreate=(ATI3DCIF_TexturePaletteCreate_t)resolve(d->atiDLL,"ATI3DCIF_TexturePaletteCreate",12);
+    d->PaletteDestroy=(ATI3DCIF_TexturePaletteDestroy_t)resolve(d->atiDLL,"ATI3DCIF_TexturePaletteDestroy",4);
+    d->noVQ=!d->PaletteCreate || !d->PaletteDestroy;
     version(d);
     d->drawDLL = LoadLibraryA(DRAW_DRIVER);
     if (!d->drawDLL) { failure(d, DRAW_DRIVER, GetLastError()); goto fail; }
@@ -383,9 +389,10 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
                 filter=(flags&CIF_LINEAR) ? C3D_ETFILT_MIN2BY2_MAG2BY2 : C3D_ETFILT_MINPNT_MAGPNT;
                 DRAW_STATE(TMAP_FILTER,filter)
             }
-            if (changed&CIF_MASKED) {
+            if ((changed&CIF_MASKED) || (flags&CIF_MASKED)) {
                 op=!(flags&CIF_MASKED) ? C3D_ETEXOP_NONE :
-                    (d->format==C3D_EPF_RGB1555 ? C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
+                    (d->format==C3D_EPF_RGB1555 && (!batch->texture || !d->cache.slots[batch->texture->id].palette) ?
+                        C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
                 DRAW_STATE(TMAP_TEXOP,op)
             }
             if (changed&CIF_MODULATE) {

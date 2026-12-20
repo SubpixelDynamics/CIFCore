@@ -1,5 +1,6 @@
 #ifndef CIFCORE_H
 #define CIFCORE_H
+#include "cifvq.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -14,6 +15,7 @@ typedef struct {
     unsigned width, height, pitch, frames, errors, restores;
     unsigned uploads, batches;
     unsigned arenaBytes, usedBytes, evictions, reduced, mapUploads, zClears, mapsUsed;
+    unsigned vqUploads, vqFallbacks, vqResident, vqBytes, vqUsed, mapBytes, visibleBytes;
     unsigned caps1, caps2, ram, asic, revision;
     char version[48];
 } CIF_Stats;
@@ -33,6 +35,7 @@ typedef struct {
     const unsigned short *texels;
     unsigned id, revision;
     unsigned width, height;
+    const CIF_VQ *vq; /* optional, base level uses this texture's dimensions */
 } CIF_Texture;
 enum {
     CIF_DEPTH = 1, CIF_WRITE_DEPTH = 2, CIF_EQUAL = 4,

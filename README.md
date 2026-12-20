@@ -57,6 +57,15 @@ Depth batches allocate a separate 16-bit Z target. Clip to the viewport
 before submission. Use screen-space x/y, z in [0,65535], w=1/distance
 and s=u*w, t=v*w for perspective texturing. Use w=1 for 2D.
 
+Optional VQ textures use `CIF_ParseVQT` from cifvq.h. The reader accepts
+linear 0tqv and 1tqv files, checks the exact length and contiguous chain,
+and converts legacy codebooks to RGB565. The renderer registers the base
+index level. Keep both the parsed record and source data alive until
+`CIF_FreeTextures`. Provide ordinary RGB pixels as well. CIFCore retries
+the same frame in RGB if the driver rejects a palette or VQ registration.
+The library tracks arena bytes for the index data separately from the
+driver's palette storage. Run `test.cmd` for the container tests.
+
 Quake2-CIF/test.cmd exercises the library through a hidden renderer and simulated drivers.
 
 The ATI header and runtime remain external. Review SDK terms and source

@@ -5,6 +5,8 @@
 
 typedef struct {
     C3D_HTX handle;
+    C3D_HTXPAL palette;
+    int wantVQ;
     unsigned start, count, last, revision, shift;
     const CIF_Texture *request;
     unsigned wanted, target;
