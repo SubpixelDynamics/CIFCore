@@ -1,0 +1,40 @@
+# CIFCore
+
+Single-device x86 static library for 16-bit fullscreen DirectDraw and ATI 3D CIF.
+The first consumer is Quake2-CIF. The public C interface in
+[include/cifcore.h](include/cifcore.h) takes a caller-owned window, a log
+callback and pre-clipped Gouraud triangles. No engine SDK is required.
+
+## Build
+
+Run `build.cmd` from a Windows command prompt. The result is
+`build\CIFCore_MT.lib` for VC6 SP6 /MT. Override these environment variables
+when the dependencies are located elsewhere.
+
+| Variable | Default relative to this repo |
+|---|---|
+| CIFVSDIR | `..\VC6-SP6` with activate.cmd and VC98 |
+| CIFSDK | `..\Original\3d_rage_pro_sdk_4.1\ragesdk\include` |
+
+Link with kernel32.lib, user32.lib and version.lib. The implementation uses
+the bundled VC6 DirectDraw header and an external ATI SDK 4.1 header.
+DirectDraw and ATI entry points are resolved at runtime. The installed ATI
+display driver must supply ATI3DCIF.DLL.
+
+## Contract
+
+Call CIF_Open on the window thread with a valid HWND. A null result means
+initialization failed and resources have been released. Call CIF_Present
+only while active. Supply RGB888 clear colour and a multiple of three vertices
+in screen pixels with floating point colour channels from 0 to 255. Keep the
+array alive until the call returns. Pitch is reported in pixels after locking.
+The returned statistics belong to the device. Close before destroying the window.
+
+The implementation follows CIFDrv's device setup order, three export forms,
+pixel pitch conversion, per-frame target binding and flip-chain handling.
+There is no dependency on CIFDrv. Textures, clipping, depth and batching
+across draw calls are outside this first milestone. Quake2-CIF/test.cmd
+exercises the library through a hidden renderer and simulated drivers.
+
+The ATI header and runtime remain external. Review SDK terms and source
+provenance before distributing the library. No SDK files are included.

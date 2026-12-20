@@ -1,0 +1,29 @@
+#ifndef CIFCORE_H
+#define CIFCORE_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct CIF_Device CIF_Device;
+typedef void (*CIF_Log)(const char *message);
+typedef struct {
+    float x, y, z, s, t, w, r, g, b, a;
+} CIF_Vertex;
+
+typedef struct {
+    unsigned width, height, pitch, frames, errors, restores;
+    unsigned caps1, caps2, ram, asic, revision;
+    char version[48];
+} CIF_Stats;
+
+/* One exclusive device. The caller owns the HWND and the log callback.
+   Present consumes pre-clipped screen triangles and an RGB888 clear colour. */
+CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log);
+void CIF_Close(CIF_Device *device);
+int CIF_Present(CIF_Device *device, unsigned rgb, const CIF_Vertex *vertices, unsigned count);
+const CIF_Stats *CIF_GetStats(const CIF_Device *device);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
