@@ -59,8 +59,11 @@ int CIF_PresentBatches(CIF_Device *device, unsigned rgb, const CIF_Page *pages,
    Present consumes pre-clipped screen triangles and an RGB888 clear colour. */
 CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log);
 void CIF_Close(CIF_Device *device);
+/* Flip is the default. Call after Open to opt into copying the rendered
+   frame to the primary surface. Unsupported copies revert to Flip. */
+void CIF_SetBlitPresent(CIF_Device *device, int enabled);
 int CIF_Present(CIF_Device *device, unsigned rgb, const CIF_Vertex *vertices, unsigned count);
-/* Copy the completed back buffer before flipping. Supply width*height words. */
+/* Copy the completed back buffer before presentation. Supply width*height words. */
 int CIF_PresentCapture(CIF_Device *device, unsigned rgb, const CIF_Vertex *vertices,
                        unsigned count, unsigned short *pixels, int *is565);
 const CIF_Stats *CIF_GetStats(const CIF_Device *device);

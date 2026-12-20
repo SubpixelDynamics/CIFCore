@@ -35,7 +35,8 @@ static int bindDepth(CIF_Device *d)
     DDBLTFX fx;
     DDSURFACEDESC desc;
     int manual=d->manualZ;
-    unsigned pitch=d->stats.pitch, last=(d->stats.height-1)*pitch+d->stats.width-1;
+    unsigned pitch=d->stats.pitch, width=d->stats.width, height=d->stats.height;
+    unsigned stride;
     volatile WORD *words;
     ZeroMemory(&fx,sizeof(fx));
     fx.dwSize=sizeof(fx);
@@ -46,15 +47,27 @@ static int bindDepth(CIF_Device *d)
     desc.dwSize=sizeof(desc);
     CHECK("lock depth",d->z->lpVtbl->Lock(d->z,NULL,&desc,DDLOCK_WAIT,NULL))
     words=(volatile WORD *)desc.lpSurface;
-    if (!words || ((DWORD)words&7) || desc.lPitch<(LONG)(pitch*2)) {
+    if (!words || ((DWORD)words&7) || desc.lPitch<(LONG)(pitch*2) || (desc.lPitch&1) ||
+        (DWORD)desc.lPitch>0xffffffffu/height ||
+        (desc.dwWidth && desc.dwWidth<width) || (desc.dwHeight && desc.dwHeight<height)) {
         d->z->lpVtbl->Unlock(d->z,NULL);
         failure(d,"depth pitch/address",desc.lPitch);
         return 0;
     }
-    if (manual || desc.lPitch!=(LONG)(pitch*2) || words[0]!=65535 || words[last]!=65535 ||
-        words[(d->stats.height/2)*pitch+d->stats.width/2]!=65535) {
+    stride=desc.lPitch/2;
+    /* Check the rows DirectDraw actually filled, before interpreting the
+       allocation with CIF's draw pitch. Retain the full CPU fallback for
+       drivers that reject the clear or leave stale samples behind. */
+    if (manual || words[0]!=65535 || words[(height-1)*stride+width-1]!=65535 ||
+        words[(height/2)*stride+width/2]!=65535) {
         d->manualZ=1;
-        memset(desc.lpSurface,255,pitch*d->stats.height*2);
+        memset(desc.lpSurface,255,((height-1)*pitch+width)*2);
+    } else if (stride!=pitch) {
+        /* CIF sees some of DirectDraw's padding as pixels. Complete those
+           gaps only, stopping at the end of the last visible CIF row. */
+        unsigned limit=(height-1)*pitch+width, gap=stride-width, at;
+        for (at=width; at<limit; at+=stride)
+            memset((WORD *)desc.lpSurface+at,255,2*(limit-at<gap ? limit-at : gap));
     }
     CHECK("unlock depth",d->z->lpVtbl->Unlock(d->z,NULL))
     STATE(SURF_Z_PTR,desc.lpSurface)

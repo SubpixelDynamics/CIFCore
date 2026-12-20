@@ -40,7 +40,13 @@ Submission temporarily selects 53-bit x87 precision with round-to-nearest
 and restores the caller's precision and rounding on return. In Quake II
 3.14 with CIF 4.10.1.2628 under 86Box, the previous path reported successful
 draws but left only the clear colour. CIF_PresentCapture can read back the
-completed surface after RenderEnd and before Flip into caller-owned storage.
+completed surface after RenderEnd and before presentation into caller-owned storage.
+
+The default is a blocking DirectDraw Flip. To copy from the back buffer to
+the primary surface instead, call `CIF_SetBlitPresent(device, 1)` after
+CIF_Open. This can tear. The flip chain remains allocated. An unsupported
+copy reverts to Flip for the current frame and later frames. A lost surface
+ends the frame, allowing restoration before the next submission.
 
 The implementation follows CIFDrv's device setup order, three export forms,
 pixel pitch conversion, per-frame target binding and flip-chain handling.
@@ -64,7 +70,12 @@ Check arenaBytes, usedBytes, mapUploads, evictions and reduced for pressure.
 An eviction counts a texture unregistration including a revised lightmap.
 A reduction counts one resolution step on one frame. mapBytes counts
 index or RGB data copied to the arena, excluding palettes and HUD pages.
-Depth batches allocate a separate 16-bit Z target. Clip to the viewport
+Depth batches allocate a separate 16-bit Z target. DirectDraw clears its
+visible rows. CIF reads Z with the colour buffer pitch, so a wider allocation
+may expose gaps between rows. The CPU fills just those gaps. A rejected
+clear or stale sample selects the full CPU clear for the rest of the session.
+
+Clip to the viewport
 before submission. Use screen-space x/y, z in [0,65535], w=1/distance
 and s=u*w, t=v*w for perspective texturing. Use w=1 for 2D.
 For an inset view, draw two flat triangles covering that rectangle with

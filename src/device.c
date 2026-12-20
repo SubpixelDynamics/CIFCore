@@ -40,7 +40,7 @@ struct CIF_Device {
     int noVQ;
     Resident slots[CIF_PAGE_COUNT];
     LPDIRECTDRAWSURFACE z;
-    int manualZ;
+    int manualZ, blitPresent;
     MapCache cache;
 };
 
@@ -282,6 +282,25 @@ fail:
     return 0;
 }
 
+void CIF_SetBlitPresent(CIF_Device *d, int enabled)
+{
+    if (!d || !d->context) return;
+    d->blitPresent=enabled!=0;
+    d->log(d->blitPresent ? "present: Blt" : "present: Flip");
+}
+
+static HRESULT display(CIF_Device *d)
+{
+    if (d->blitPresent) {
+        HRESULT hr=d->front->lpVtbl->Blt(d->front,NULL,d->back,NULL,DDBLT_WAIT,NULL);
+        /* A lost surface must be restored and redrawn on the next frame. */
+        if (hr!=DDERR_UNSUPPORTED && hr!=DDERR_NOBLTHW) return hr;
+        d->blitPresent=0;
+        d->log("present: Blt unsupported, reverting to Flip");
+    }
+    return d->front->lpVtbl->Flip(d->front,NULL,DDFLIP_WAIT);
+}
+
 static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches, unsigned total,
                        unsigned short *pixels, int *is565)
 {
@@ -463,7 +482,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         CHECK("capture unlock", d->back->lpVtbl->Unlock(d->back, NULL))
         if (is565) *is565 = d->format==C3D_EPF_RGB565;
     }
-    CHECK("flip", d->front->lpVtbl->Flip(d->front, NULL, DDFLIP_WAIT))
+    CHECK("present", display(d))
     ++d->stats.frames;
     return 1;
 fail:
