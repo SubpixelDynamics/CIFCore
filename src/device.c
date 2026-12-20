@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winver.h>
+#include <float.h>
 #include <ddraw.h>
 #include <ati3dcif.h>
 #include "cifcore.h"
@@ -180,12 +181,21 @@ const CIF_Stats *CIF_GetStats(const CIF_Device *d)
 #define STATE(id,value) CHECK(#id, d->ContextSetState(d->context, C3D_ERS_##id, &(value)))
 int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count)
 {
+    return CIF_PresentCapture(d, rgb, v, count, NULL, NULL);
+}
+
+static int submit(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count,
+                       unsigned short *pixels, int *is565)
+{
     DDSURFACEDESC desc;
     DDBLTFX fx;
     C3D_RECT viewport;
     C3D_EVERTEX vertex = C3D_EV_VTCF;
     C3D_EPRIM prim = C3D_EPRIM_TRI;
     C3D_ESHADE shade = C3D_ESH_SMOOTH;
+    C3D_EASRC src = C3D_EASRC_ONE;
+    C3D_EADST dst = C3D_EADST_ZERO;
+    C3D_ETLIGHT light = C3D_ETL_NONE;
     C3D_BOOL off = 0;
     C3D_PVOID list[192];
     unsigned i, n;
@@ -220,10 +230,18 @@ int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count
     STATE(SURF_DRAW_PF, d->format)
     STATE(SURF_VPORT, viewport)
     STATE(VERTEX_TYPE, vertex)
-    STATE(PRIM_TYPE, prim)
-    STATE(SHADE_MODE, shade)
-    STATE(TMAP_EN, off)
+    if (d->stats.caps1 & C3D_CAPS1_SCISSOR) {
+        STATE(SURF_SCISSOR, viewport)
+    }
     CHECK("RenderBegin", d->RenderBegin(d->context))
+#define DRAW_STATE(id,value) if ((result = d->ContextSetState(d->context,C3D_ERS_##id,&(value))) != 0) { failure(d,#id,result); d->RenderEnd(); return 0; }
+    DRAW_STATE(PRIM_TYPE, prim)
+    DRAW_STATE(SHADE_MODE, shade)
+    DRAW_STATE(TMAP_EN, off)
+    DRAW_STATE(TMAP_LIGHT, light)
+    DRAW_STATE(ALPHA_SRC, src)
+    DRAW_STATE(ALPHA_DST, dst)
+#undef DRAW_STATE
     while (count) {
         n = count > 192 ? 192 : count;
         for (i=0; i<n; ++i) list[i] = (void *)&v[i];
@@ -236,9 +254,34 @@ int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count
     if (result) failure(d, "RenderPrimList", result);
     if (end) failure(d, "RenderEnd", end);
     if (result || end) return 0;
+    if (pixels) {
+        ZeroMemory(&desc, sizeof(desc));
+        desc.dwSize = sizeof(desc);
+        CHECK("capture lock", d->back->lpVtbl->Lock(d->back, NULL, &desc, DDLOCK_WAIT, NULL))
+        if (!desc.lpSurface || desc.lPitch < (LONG)d->stats.width*2) {
+            d->back->lpVtbl->Unlock(d->back, NULL);
+            failure(d, "capture address/pitch", desc.lPitch);
+            return 0;
+        }
+        for (i=0; i<d->stats.height; ++i)
+            CopyMemory(pixels+i*d->stats.width, (BYTE *)desc.lpSurface+i*desc.lPitch, d->stats.width*2);
+        CHECK("capture unlock", d->back->lpVtbl->Unlock(d->back, NULL))
+        if (is565) *is565 = d->format==C3D_EPF_RGB565;
+    }
     CHECK("flip", d->front->lpVtbl->Flip(d->front, NULL, DDFLIP_WAIT))
     ++d->stats.frames;
     return 1;
 fail:
     return 0;
+}
+
+int CIF_PresentCapture(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count,
+                       unsigned short *pixels, int *is565)
+{
+    unsigned previous = _controlfp(0, 0);
+    int ok;
+    _controlfp(_PC_53 | _RC_NEAR, _MCW_PC | _MCW_RC);
+    ok = submit(d, rgb, v, count, pixels, is565);
+    _controlfp(previous, _MCW_PC | _MCW_RC);
+    return ok;
 }

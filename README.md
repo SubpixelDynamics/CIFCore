@@ -30,6 +30,12 @@ in screen pixels with floating point colour channels from 0 to 255. Keep the
 array alive until the call returns. Pitch is reported in pixels after locking.
 The returned statistics belong to the device. Close before destroying the window.
 
+Submission temporarily selects 53-bit x87 precision with round-to-nearest
+and restores the caller's precision and rounding on return. In Quake II
+3.14 with CIF 4.10.1.2628 under 86Box, the previous path reported successful
+draws but left only the clear colour. CIF_PresentCapture can read back the
+completed surface after RenderEnd and before Flip into caller-owned storage.
+
 The implementation follows CIFDrv's device setup order, three export forms,
 pixel pitch conversion, per-frame target binding and flip-chain handling.
 There is no dependency on CIFDrv. Textures, clipping, depth and batching

@@ -21,6 +21,9 @@ typedef struct {
 CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log);
 void CIF_Close(CIF_Device *device);
 int CIF_Present(CIF_Device *device, unsigned rgb, const CIF_Vertex *vertices, unsigned count);
+/* Copy the completed back buffer before flipping. Supply width*height words. */
+int CIF_PresentCapture(CIF_Device *device, unsigned rgb, const CIF_Vertex *vertices,
+                       unsigned count, unsigned short *pixels, int *is565);
 const CIF_Stats *CIF_GetStats(const CIF_Device *device);
 
 #ifdef __cplusplus
