@@ -14,6 +14,17 @@ typedef struct {
     unsigned revision;
 } Resident;
 #include "cache.h"
+/* The VC6 header predates DirectDraw GammaControl. Query the optional
+   primary-surface interface at runtime, keeping the DirectDraw 1 ABI. */
+typedef struct RampControl RampControl;
+typedef struct {
+    HRESULT (WINAPI *QueryInterface)(RampControl *,REFIID,void **);
+    ULONG (WINAPI *AddRef)(RampControl *);
+    ULONG (WINAPI *Release)(RampControl *);
+    HRESULT (WINAPI *GetGammaRamp)(RampControl *,DWORD,void *);
+    HRESULT (WINAPI *SetGammaRamp)(RampControl *,DWORD,void *);
+} RampVTable;
+struct RampControl { const RampVTable *vt; };
 struct CIF_Device {
     CIF_Log log;
     CIF_Stats stats;
@@ -37,10 +48,16 @@ struct CIF_Device {
     ATI3DCIF_TextureUnreg_t TextureUnreg;
     ATI3DCIF_TexturePaletteCreate_t PaletteCreate;
     ATI3DCIF_TexturePaletteDestroy_t PaletteDestroy;
-    int noVQ;
+    int noVQ, noCI;
+    CIF_IndexedStats indexed;
+    C3D_COLOR fogColor;
+    int useFog;
+    RampControl *gamma;
+    WORD original[3][256];
+    int gammaChanged;
     Resident slots[CIF_PAGE_COUNT];
     LPDIRECTDRAWSURFACE z;
-    int manualZ, blitPresent;
+    int manualZ, blitPresent, ditherOverride;
     MapCache cache;
 };
 
@@ -90,10 +107,38 @@ static void version(CIF_Device *d)
     LocalFree(data);
 }
 
+int CIF_SetGammaCurve(CIF_Device *d,const unsigned char *curve)
+{
+    static const GUID iid={0x69c11c3e,0xb46b,0x11d1,{0xad,0x7a,0x00,0xc0,0x4f,0xc2,0x9b,0x4e}};
+    WORD adjusted[3][256];
+    unsigned channel,i;
+    RampControl *iface=NULL;
+    if (!d || !d->exclusive || !d->mode || !d->front) return 0;
+    if (!curve && !d->gammaChanged) return 1;
+    if (!d->gamma) {
+        if (!d->front->lpVtbl->QueryInterface ||
+            d->front->lpVtbl->QueryInterface(d->front,&iid,(void **)&iface)!=DD_OK || !iface)
+            return 0;
+        if (iface->vt->GetGammaRamp(iface,0,d->original)!=DD_OK) {
+            iface->vt->Release(iface);return 0;
+        }
+        d->gamma=iface;
+    }
+    if (curve) for (channel=0;channel<3;channel++)
+        for (i=0;i<256;i++) adjusted[channel][i]=d->original[channel][curve[i]];
+    if (d->gamma->vt->SetGammaRamp(d->gamma,0,curve ? adjusted : d->original)!=DD_OK) return 0;
+    d->gammaChanged=curve!=NULL;
+    return 1;
+}
+
 void CIF_Close(CIF_Device *d)
 {
     int i;
     if (!d) return;
+    if (d->gamma) {
+        CIF_SetGammaCurve(d,NULL);
+        d->gamma->vt->Release(d->gamma);
+    }
     if (d->context) d->ContextDestroy(d->context);
     CIF_FreeTextures(d);
     for (i=0;i<CIF_PAGE_COUNT;i++)
@@ -156,6 +201,7 @@ CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log)
     d->PaletteCreate=(ATI3DCIF_TexturePaletteCreate_t)resolve(d->atiDLL,"ATI3DCIF_TexturePaletteCreate",12);
     d->PaletteDestroy=(ATI3DCIF_TexturePaletteDestroy_t)resolve(d->atiDLL,"ATI3DCIF_TexturePaletteDestroy",4);
     d->noVQ=!d->PaletteCreate || !d->PaletteDestroy;
+    d->noCI=d->noVQ;
     version(d);
     d->drawDLL = LoadLibraryA(DRAW_DRIVER);
     if (!d->drawDLL) { failure(d, DRAW_DRIVER, GetLastError()); goto fail; }
@@ -191,6 +237,7 @@ CIF_Device *CIF_Open(void *window, unsigned width, unsigned height, CIF_Log log)
     info.u32Size = sizeof(info);
     CHECK("GetInfo", d->GetInfo(&info))
     d->stats.caps1 = info.u32CIFCaps1;
+    if (!(d->stats.caps1 & C3D_CAPS1_CI8_TMAP)) d->noCI=1;
     d->stats.caps2 = info.u32CIFCaps2;
     d->stats.ram = info.u32TotalRAM;
     d->stats.asic = info.u32ASICID;
@@ -209,6 +256,11 @@ const CIF_Stats *CIF_GetStats(const CIF_Device *d)
 }
 
 #define STATE(id,value) CHECK(#id, d->ContextSetState(d->context, C3D_ERS_##id, &(value)))
+const CIF_IndexedStats *CIF_GetIndexedStats(const CIF_Device *d)
+{
+    return d ? &d->indexed : NULL;
+}
+
 #include "cache.inc"
 #include "depth.inc"
 int CIF_Present(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigned count)
@@ -289,6 +341,19 @@ void CIF_SetBlitPresent(CIF_Device *d, int enabled)
     d->log(d->blitPresent ? "present: Blt" : "present: Flip");
 }
 
+void CIF_SetDither(CIF_Device *d,int enabled)
+{
+    if (d) d->ditherOverride=enabled<0 ? 0 : enabled ? 1 : -1;
+}
+
+int CIF_SetFogColor(CIF_Device *d,unsigned rgb)
+{
+    if (!d || !(d->stats.caps1&C3D_CAPS1_FOG)) return 0;
+    d->fogColor.r=rgb>>16;d->fogColor.g=rgb>>8;d->fogColor.b=rgb;d->fogColor.a=0;
+    d->useFog=1;
+    return 1;
+}
+
 static HRESULT display(CIF_Device *d)
 {
     if (d->blitPresent) {
@@ -301,9 +366,53 @@ static HRESULT display(CIF_Device *d)
     return d->front->lpVtbl->Flip(d->front,NULL,DDFLIP_WAIT);
 }
 
-static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches, unsigned total,
-                       unsigned short *pixels, int *is565)
+int CIF_Transfer565(CIF_Device *d,int back,int write,unsigned x,unsigned y,
+                    unsigned width,unsigned height,void *pixels,int pitch)
 {
+    DDSURFACEDESC desc;
+    LPDIRECTDRAWSURFACE surface;
+    LONG result;
+    unsigned row,col;
+    if (!d || !d->context || !pixels || !width || !height ||
+        width>d->stats.width || height>d->stats.height ||
+        x>d->stats.width-width || y>d->stats.height-height ||
+        (pitch&1) || (pitch>-(int)(width*2) && pitch<(int)(width*2)) ||
+        pitch>0x7fffffff/(int)height || pitch<-(0x7fffffff/(int)height)) return 0;
+    surface=back ? d->back : d->front;
+    ZeroMemory(&desc,sizeof(desc));
+    desc.dwSize=sizeof(desc);
+    CHECK("region lock",surface->lpVtbl->Lock(surface,NULL,&desc,DDLOCK_WAIT,NULL))
+    if (!desc.lpSurface || desc.lPitch<(LONG)d->stats.width*2) {
+        surface->lpVtbl->Unlock(surface,NULL);
+        failure(d,"region address/pitch",desc.lPitch);
+        return 0;
+    }
+    for (row=0;row<height;row++) {
+        WORD *device=(WORD *)((BYTE *)desc.lpSurface+(y+row)*desc.lPitch)+x;
+        WORD *cpu=(WORD *)((BYTE *)pixels+(int)row*pitch);
+        if (d->format==C3D_EPF_RGB565) {
+            if (write) CopyMemory(device,cpu,width*2);
+            else CopyMemory(cpu,device,width*2);
+        } else if (write) {
+            for (col=0;col<width;col++)
+                device[col]=(WORD)(((cpu[col]>>1)&0x7fe0)|(cpu[col]&31));
+        } else {
+            for (col=0;col<width;col++) {
+                WORD v=device[col];
+                cpu[col]=(WORD)(((v&0x7fe0)<<1)|((v>>4)&32)|(v&31));
+            }
+        }
+    }
+    CHECK("region unlock",surface->lpVtbl->Unlock(surface,NULL))
+    return 1;
+fail:
+    return 0;
+}
+
+static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches, unsigned total,
+                       unsigned short *pixels, int *is565, unsigned actions)
+{
+    LPDIRECTDRAWSURFACE surface;
     DDSURFACEDESC desc;
     DDBLTFX fx;
     C3D_RECT viewport;
@@ -316,16 +425,19 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     C3D_BOOL off = 0;
     C3D_PVOID list[192];
     unsigned i, n, b, mask=0, flags=0, previous=~0u;
-    int textured=0, depth=0, blend=-1;
+    int textured=0, depth=0, blend=-1, texop=-1;
     C3D_EZMODE zmode;
     C3D_EZCMP cmp;
     C3D_ETPERSPCOR perspective=C3D_ETPC_THREE;
     C3D_HTX handle = NULL;
     C3D_BOOL enabled = 0;
+    C3D_BOOL fog=0;
     C3D_ETEXFILTER filter = C3D_ETFILT_MINPNT_MAGPNT;
     C3D_ETEXOP op;
     LONG result, end;
     if (!d || !d->context || (total && !batches)) return 0;
+    surface=(actions&CIF_FRONT) ? d->front : d->back;
+    if (actions&CIF_CLEAR_DEPTH) depth=1;
     if (d->front->lpVtbl->IsLost(d->front)==DDERR_SURFACELOST) {
         CHECK("restore", d->front->lpVtbl->Restore(d->front))
         ++d->stats.restores;
@@ -336,6 +448,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         if (batches[b].flags&CIF_DEPTH) depth=1;
         if (batches[b].texture || batches[b].page>=0) textured=1;
     }
+    if (depth && !d->z) actions|=CIF_CLEAR_DEPTH;
     if (depth && !makeDepth(d)) return 0;
     for (b=0;b<total;++b) {
         int p=batches[b].page;
@@ -356,11 +469,13 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         fx.dwFillColor |= ((rgb>>8)&0xf800) | ((rgb>>5)&0x7e0);
     else
         fx.dwFillColor |= ((rgb>>9)&0x7c00) | ((rgb>>6)&0x3e0);
-    CHECK("clear", d->back->lpVtbl->Blt(d->back, NULL, NULL, NULL, DDBLT_COLORFILL|DDBLT_WAIT, &fx))
+    if (actions&CIF_CLEAR_COLOR) {
+        CHECK("clear", surface->lpVtbl->Blt(surface, NULL, NULL, NULL, DDBLT_COLORFILL|DDBLT_WAIT, &fx))
+    }
     ZeroMemory(&desc, sizeof(desc));
     desc.dwSize = sizeof(desc);
-    CHECK("lock", d->back->lpVtbl->Lock(d->back, NULL, &desc, DDLOCK_WAIT, NULL))
-    CHECK("unlock", d->back->lpVtbl->Unlock(d->back, NULL))
+    CHECK("lock", surface->lpVtbl->Lock(surface, NULL, &desc, DDLOCK_WAIT, NULL))
+    CHECK("unlock", surface->lpVtbl->Unlock(surface, NULL))
     if (!desc.lpSurface || desc.lPitch < (LONG)d->stats.width*2 || (desc.lPitch & 15)) {
         failure(d, "draw pitch/address", desc.lPitch);
         return 0;
@@ -372,7 +487,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     STATE(SURF_DRAW_PTR, desc.lpSurface)
     STATE(SURF_DRAW_PITCH, d->stats.pitch)
     STATE(SURF_DRAW_PF, d->format)
-    if (depth && !bindDepth(d)) return 0;
+    if (depth && !bindDepth(d,(actions&CIF_CLEAR_DEPTH)!=0)) return 0;
     if (depth) { STATE(TMAP_PERSP_COR,perspective) }
     STATE(SURF_VPORT, viewport)
     STATE(VERTEX_TYPE, vertex)
@@ -380,8 +495,12 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         STATE(SURF_SCISSOR, viewport)
     }
     if (d->stats.caps1 & C3D_CAPS1_DITHER_EN) {
-        C3D_BOOL dither = !textured;
+        C3D_BOOL dither = d->ditherOverride ? d->ditherOverride>0 : !textured;
         STATE(DITHER_EN, dither)
+    }
+    if (d->useFog) {
+        STATE(FG_CLR, d->fogColor)
+        STATE(FOG_EN, fog)
     }
     CHECK("RenderBegin", d->RenderBegin(d->context))
 #define DRAW_STATE(id,value) if ((result = d->ContextSetState(d->context,C3D_ERS_##id,&(value))) != 0) { failure(d,#id,result); d->RenderEnd(); return 0; }
@@ -400,6 +519,10 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         unsigned changed;
         flags=batch->flags;
         changed=b ? flags^previous : ~0u;
+        if (fog && !(flags&CIF_FOG)) {
+            fog=0;
+            DRAW_STATE(FOG_EN,fog)
+        }
         if (textured) {
             C3D_HTX next=batch->texture ? d->cache.slots[batch->texture->id].handle :
                          p>=0 ? d->slots[p].handle : NULL;
@@ -416,11 +539,18 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
                 filter=(flags&CIF_LINEAR) ? C3D_ETFILT_MIN2BY2_MAG2BY2 : C3D_ETFILT_MINPNT_MAGPNT;
                 DRAW_STATE(TMAP_FILTER,filter)
             }
-            if ((changed&CIF_MASKED) || (flags&CIF_MASKED)) {
-                op=!(flags&CIF_MASKED) ? C3D_ETEXOP_NONE :
-                    (d->format==C3D_EPF_RGB1555 && (!batch->texture || !d->cache.slots[batch->texture->id].palette) ?
+            if ((changed&(CIF_MASKED|CIF_TEX_ALPHA|CIF_ZERO_KEY)) || (flags&CIF_MASKED)) {
+                op=(flags&CIF_ZERO_KEY) ? C3D_ETEXOP_CHROMAKEY :
+                    (flags&CIF_TEX_ALPHA) ? C3D_ETEXOP_ALPHA : !(flags&CIF_MASKED) ? C3D_ETEXOP_NONE :
+                    ((flags&CIF_MAP_1555) ||
+                     ((flags&CIF_MAP_CI8) && !d->cache.slots[batch->texture->id].palette) ||
+                     (d->format==C3D_EPF_RGB1555 &&
+                     !(flags&CIF_MAP_565) && (!batch->texture || !d->cache.slots[batch->texture->id].palette)) ?
                         C3D_ETEXOP_ALPHA_MASK : C3D_ETEXOP_CHROMAKEY);
-                DRAW_STATE(TMAP_TEXOP,op)
+                if (texop!=(int)op) {
+                    DRAW_STATE(TMAP_TEXOP,op)
+                    texop=(int)op;
+                }
             }
             if (changed&CIF_MODULATE) {
                 light=(flags&CIF_MODULATE) ? C3D_ETL_MODULATE : C3D_ETL_NONE;
@@ -436,14 +566,18 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
             DRAW_STATE(Z_MODE,zmode)
         }
         if (blend!=batch->blend && (blend>0 || batch->blend)) {
-            src=batch->blend==CIF_ALPHA ? C3D_EASRC_SRCALPHA :
+            src=(batch->blend==CIF_ALPHA || batch->blend==CIF_ALPHA_ADD) ? C3D_EASRC_SRCALPHA :
                 batch->blend==CIF_MULTIPLY ? C3D_EASRC_DSTCLR : C3D_EASRC_ONE;
             dst=batch->blend==CIF_ALPHA ? C3D_EADST_INVSRCALPHA :
-                batch->blend==CIF_ADD ? C3D_EADST_ONE : C3D_EADST_ZERO;
+                (batch->blend==CIF_ADD || batch->blend==CIF_ALPHA_ADD) ? C3D_EADST_ONE : C3D_EADST_ZERO;
             DRAW_STATE(ALPHA_SRC, src)
             DRAW_STATE(ALPHA_DST, dst)
         }
         blend=batch->blend;
+        if (d->useFog && !fog && (flags&CIF_FOG)) {
+            fog=1;
+            DRAW_STATE(FOG_EN,fog)
+        }
         previous=flags;
         while (count) {
             n = count > 192 ? 192 : count;
@@ -455,6 +589,11 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
             count -= n;
         }
         if (result) break;
+    }
+    if (fog) {
+        LONG drawResult=result;
+        DRAW_STATE(FOG_EN,off)
+        result=drawResult;
     }
     if (textured) {
         LONG drawResult=result;
@@ -471,19 +610,21 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     if (pixels) {
         ZeroMemory(&desc, sizeof(desc));
         desc.dwSize = sizeof(desc);
-        CHECK("capture lock", d->back->lpVtbl->Lock(d->back, NULL, &desc, DDLOCK_WAIT, NULL))
+        CHECK("capture lock", surface->lpVtbl->Lock(surface, NULL, &desc, DDLOCK_WAIT, NULL))
         if (!desc.lpSurface || desc.lPitch < (LONG)d->stats.width*2) {
-            d->back->lpVtbl->Unlock(d->back, NULL);
+            surface->lpVtbl->Unlock(surface, NULL);
             failure(d, "capture address/pitch", desc.lPitch);
             return 0;
         }
         for (i=0; i<d->stats.height; ++i)
             CopyMemory(pixels+i*d->stats.width, (BYTE *)desc.lpSurface+i*desc.lPitch, d->stats.width*2);
-        CHECK("capture unlock", d->back->lpVtbl->Unlock(d->back, NULL))
+        CHECK("capture unlock", surface->lpVtbl->Unlock(surface, NULL))
         if (is565) *is565 = d->format==C3D_EPF_RGB565;
     }
-    CHECK("present", display(d))
-    ++d->stats.frames;
+    if (actions&CIF_FLIP) {
+        CHECK("present", display(d))
+        ++d->stats.frames;
+    }
     return 1;
 fail:
     return 0;
@@ -505,10 +646,21 @@ int CIF_PresentCapture(CIF_Device *d, unsigned rgb, const CIF_Vertex *v, unsigne
 int CIF_PresentBatches(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches,
                        unsigned total, unsigned short *pixels, int *is565)
 {
+    unsigned i,actions=CIF_CLEAR_COLOR|CIF_FLIP;
+    if (batches) for (i=0;i<total;i++) if (batches[i].flags&CIF_DEPTH) {
+        actions|=CIF_CLEAR_DEPTH;
+        break;
+    }
+    return CIF_SubmitBatches(d,rgb,pages,batches,total,pixels,is565,actions);
+}
+
+int CIF_SubmitBatches(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_Batch *batches,
+                      unsigned total, unsigned short *pixels, int *is565,unsigned actions)
+{
     unsigned previous = _controlfp(0, 0);
     int ok;
     _controlfp(_PC_53 | _RC_NEAR, _MCW_PC | _MCW_RC);
-    ok = submit(d, rgb, pages, batches, total, pixels, is565);
+    ok = submit(d, rgb, pages, batches, total, pixels, is565,actions);
     _controlfp(previous, _MCW_PC | _MCW_RC);
     return ok;
 }

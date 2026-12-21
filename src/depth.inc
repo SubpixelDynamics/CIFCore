@@ -29,7 +29,7 @@ fail:
     return 0;
 }
 
-static int bindDepth(CIF_Device *d)
+static int bindDepth(CIF_Device *d,int clear)
 {
     LONG result;
     DDBLTFX fx;
@@ -41,7 +41,7 @@ static int bindDepth(CIF_Device *d)
     ZeroMemory(&fx,sizeof(fx));
     fx.dwSize=sizeof(fx);
     fx.dwFillDepth=0xffff;
-    if (!manual && d->z->lpVtbl->Blt(d->z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx)!=DD_OK)
+    if (clear && !manual && d->z->lpVtbl->Blt(d->z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx)!=DD_OK)
         manual=1;
     ZeroMemory(&desc,sizeof(desc));
     desc.dwSize=sizeof(desc);
@@ -58,11 +58,11 @@ static int bindDepth(CIF_Device *d)
     /* Check the rows DirectDraw actually filled, before interpreting the
        allocation with CIF's draw pitch. Retain the full CPU fallback for
        drivers that reject the clear or leave stale samples behind. */
-    if (manual || words[0]!=65535 || words[(height-1)*stride+width-1]!=65535 ||
-        words[(height/2)*stride+width/2]!=65535) {
+    if (clear && (manual || words[0]!=65535 || words[(height-1)*stride+width-1]!=65535 ||
+        words[(height/2)*stride+width/2]!=65535)) {
         d->manualZ=1;
         memset(desc.lpSurface,255,((height-1)*pitch+width)*2);
-    } else if (stride!=pitch) {
+    } else if (clear && stride!=pitch) {
         /* CIF sees some of DirectDraw's padding as pixels. Complete those
            gaps only, stopping at the end of the last visible CIF row. */
         unsigned limit=(height-1)*pitch+width, gap=stride-width, at;
@@ -72,7 +72,7 @@ static int bindDepth(CIF_Device *d)
     CHECK("unlock depth",d->z->lpVtbl->Unlock(d->z,NULL))
     STATE(SURF_Z_PTR,desc.lpSurface)
     STATE(SURF_Z_PITCH,pitch)
-    ++d->stats.zClears;
+    if (clear) ++d->stats.zClears;
     return 1;
 fail:
     return 0;

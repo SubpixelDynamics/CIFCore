@@ -19,6 +19,52 @@ release. `FCifDDraw` owns its DirectDraw objects. The isolated integration
 keeps all of these owners. Linking the reader does not create a second
 CIF context or change a display mode.
 
+## Ordered Glide submissions
+
+Both Quake2-CIF and Glide2-CIF link the VC6 static-runtime archive
+`build\CIFCore_MT.lib`. Both build scripts default to the sibling
+checkout and accept an absolute `CIFCORE` override. Run the two builds
+sequentially when sharing the same archive output directory.
+
+Quake II M10 was originally measured with CIFCore `30c77d1`. Its
+padded Z clear and optional blit remain part of the shared device.
+For host regression checks, run `test.cmd` in CIFCore and Quake2-CIF,
+then `native.cmd` in Glide2-CIF with the same checkout. The latter
+checks a preserved depth sample across passes followed by a full
+frame clear, blit and fallback to flipping.
+
+Glide2-CIF uses the same device as the Quake II adapter. The wrapper
+decodes Glide calls, owns texture memory and palette revisions, clips
+geometry, orders draws, and decides when to flush. A caller may use
+`CIF_SubmitBatches` to issue multiple passes with explicit colour clear,
+depth clear, front-buffer selection and flip flags. Pass zero actions to
+continue drawing on the back buffer without clearing or presenting.
+`CIF_PresentBatches` retains its original single-pass defaults.
+
+Use `CIF_Transfer565` between completed submissions for rectangular
+readback or writes. The pitch is in bytes and may be negative. The pointer
+addresses the first logical row. The API converts between the display
+format and packed 565. `CIF_SetGammaCurve` is optional, applies to the
+primary display, and restores the original ramp on close. Readbacks
+contain the original framebuffer values.
+
+For standalone maps, set one explicit format flag on the batch to retain
+native RGB565, ARGB1555, ARGB4444 or CI8 pixels. The default consumes
+ARGB1555 as before. CI8 requires `CIF_IndexedTexture` with 256 resolved
+colours and a byte per pixel. Supply the address of its base member.
+Masked CI8 expects the transparent index at zero. Remapping a game's
+colour key is the caller's responsibility. Keep pixels and palette
+alive through submission and change the revision if either changes.
+Keep format and clamp flags consistent for a given ID within a pass.
+The cache shares identical palettes and falls back to 1555 if CI8
+registration fails. `CIF_GetIndexedStats` reports residency and fallback
+counts separately from VQ.
+
+Use `CIF_SetFogColor` before submitting batches marked `CIF_FOG`.
+The alpha field carries visibility from zero through 255 for those
+opaque draws. Keep alpha-blended effects separate. The wrapper owns
+Glide-specific choices such as the optional second sky pass.
+
 ## VQT reader
 
 The first shared unit is `src/vqt.c`. Include `cifvq.h`, link the archive
