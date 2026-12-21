@@ -1,0 +1,16 @@
+EXPORTS
+    DirectDrawCreate=_DirectDrawCreate@12
+    ATI3DCIF_Init=_ATI3DCIF_Init@0
+    ATI3DCIF_Term_lib DATA
+    _ATI3DCIF_GetInfo@4
+    _ATI3DCIF_ContextCreate@0
+    _ATI3DCIF_ContextDestroy@4
+    _ATI3DCIF_ContextSetState@12
+    _ATI3DCIF_RenderBegin@4
+    _ATI3DCIF_RenderPrimList@8
+    _ATI3DCIF_RenderEnd@0
+    _ATI3DCIF_TextureReg@8
+    _ATI3DCIF_TextureUnreg@4
+    _ATI3DCIF_TexturePaletteCreate@12
+    _ATI3DCIF_TexturePaletteDestroy@4
+    counters DATA

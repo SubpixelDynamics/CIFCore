@@ -69,7 +69,7 @@ jobs:
           path: ati
           ssh-key: ${{ secrets.ATI_SDK_DEPLOY_KEY }}
           persist-credentials: false
-      - name: Build and test both x86 runtimes and link the renderer example
+      - name: Build both x86 runtimes and the example, then test both mock driver modes
         working-directory: core
         shell: cmd
         env:

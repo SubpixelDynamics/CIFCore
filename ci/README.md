@@ -20,6 +20,13 @@ The VC6 job checks out both dependencies at the commits specified in
 the workflow. It verifies both file manifests before building the
 libraries and linking the example with each runtime.
 
+The same job runs [the driver test](../tests/driver.c) against two
+builds of [mockdrivers.dll](../tests/mock.c). The default mode uses
+400 by 300 pixels. Defining `CIF_MOCK_GLIDE` selects 640 by 480 pixels,
+indexed textures and a depth check across passes. Both tests use a
+hidden window and simulated DirectDraw and ATI calls. The release
+package excludes the mock DLLs.
+
 ## Releases
 
 Run the workflow manually on main to test the build and inspect the
