@@ -6,6 +6,7 @@ static int makeDepth(CIF_Device *d)
     DDSURFACEDESC desc;
     if (d->z) {
         if (d->z->lpVtbl->IsLost(d->z)==DDERR_SURFACELOST) {
+            d->depthPitch=0;
             CHECK("restore depth",d->z->lpVtbl->Restore(d->z))
         }
         return 1;
@@ -38,6 +39,10 @@ static int bindDepth(CIF_Device *d,int clear)
     unsigned pitch=d->stats.pitch, width=d->stats.width, height=d->stats.height;
     unsigned stride;
     volatile WORD *words;
+    /* A restored or newly allocated surface has no usable Z values.
+       A different draw pitch also changes the layout CIF reads. */
+    if (d->depthPitch!=pitch) clear=1;
+    d->depthPitch=0;
     ZeroMemory(&fx,sizeof(fx));
     fx.dwSize=sizeof(fx);
     fx.dwFillDepth=0xffff;
@@ -72,6 +77,7 @@ static int bindDepth(CIF_Device *d,int clear)
     CHECK("unlock depth",d->z->lpVtbl->Unlock(d->z,NULL))
     STATE(SURF_Z_PTR,desc.lpSurface)
     STATE(SURF_Z_PITCH,pitch)
+    d->depthPitch=pitch;
     if (clear) ++d->stats.zClears;
     return 1;
 fail:

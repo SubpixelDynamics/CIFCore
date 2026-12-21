@@ -57,6 +57,7 @@ struct CIF_Device {
     int gammaChanged;
     Resident slots[CIF_PAGE_COUNT];
     LPDIRECTDRAWSURFACE z;
+    unsigned depthPitch; /* zero until a successful clear and bind */
     int manualZ, blitPresent, ditherOverride;
     MapCache cache;
 };
@@ -440,6 +441,7 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
     if (actions&CIF_CLEAR_DEPTH) depth=1;
     if (d->front->lpVtbl->IsLost(d->front)==DDERR_SURFACELOST) {
         CHECK("restore", d->front->lpVtbl->Restore(d->front))
+        d->depthPitch=0;
         ++d->stats.restores;
         if (!flushMaps(d)) return 0;
         for (i=0;i<CIF_PAGE_COUNT;++i) d->slots[i].revision=0;
@@ -448,7 +450,6 @@ static int submit(CIF_Device *d, unsigned rgb, const CIF_Page *pages, const CIF_
         if (batches[b].flags&CIF_DEPTH) depth=1;
         if (batches[b].texture || batches[b].page>=0) textured=1;
     }
-    if (depth && !d->z) actions|=CIF_CLEAR_DEPTH;
     if (depth && !makeDepth(d)) return 0;
     for (b=0;b<total;++b) {
         int p=batches[b].page;
