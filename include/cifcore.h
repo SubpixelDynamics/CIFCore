@@ -69,6 +69,16 @@ typedef struct {
     const CIF_Texture *texture; /* page must be -1 */
     unsigned flags;
 } CIF_Batch;
+/* Optional per-pass CPU timings (microseconds, including driver waits).
+   The caller owns the record until detached. Reset on each submission. */
+#define CIF_HAS_PASS_PROFILE 1
+typedef struct {
+    unsigned prepare,clear,lock,setup,draw,end,present;
+    unsigned switches,states,lists,merged;
+} CIF_PassProfile;
+void CIF_SetPassProfile(CIF_Device *device,CIF_PassProfile *record);
+/* Allow merging opaque depth-writing batches across disjoint bounds. */
+#define CIF_COALESCE 16
 void CIF_FreeTextures(CIF_Device *device);
 int CIF_PresentBatches(CIF_Device *device, unsigned rgb, const CIF_Page *pages,
                        const CIF_Batch *batches, unsigned total, unsigned short *pixels, int *is565);

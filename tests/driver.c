@@ -50,6 +50,35 @@ int main(void)
 #endif
     assert(CIF_PresentBatches(device, 0, NULL, &batch, 1, NULL, NULL));
     assert(m->flips == 4 && CIF_GetStats(device)->zClears == 4);
+#ifdef CIF_MOCK_GLIDE
+    {
+        CIF_IndexedTexture second=image;
+        CIF_Vertex offset[3];
+        CIF_Batch list[3];
+        CIF_PassProfile timing;
+        second.base.id=2;
+        for(i=0;i<3;++i){
+            offset[i]=vertices[i];offset[i].x+=64;
+            list[i]=batch;
+        }
+        list[1].texture=&second.base;
+        list[1].vertices=offset;
+        CIF_SetPassProfile(device,&timing);
+        assert(CIF_SubmitBatches(device,0,NULL,list,3,NULL,NULL,0));
+        assert(timing.lists==3 && !timing.merged && timing.switches==3);
+        assert(CIF_SubmitBatches(device,0,NULL,list,3,NULL,NULL,CIF_COALESCE));
+        assert(timing.lists==2 && timing.merged==1 && timing.switches==2);
+        list[1].vertices=vertices;
+        assert(CIF_SubmitBatches(device,0,NULL,list,3,NULL,NULL,CIF_COALESCE));
+        assert(timing.lists==3 && !timing.merged);
+        list[1].vertices=offset;list[1].blend=CIF_ALPHA;
+        assert(CIF_SubmitBatches(device,0,NULL,list,3,NULL,NULL,CIF_COALESCE));
+        assert(timing.lists==3 && !timing.merged);
+        assert(CIF_SubmitBatches(device,0,NULL,NULL,0,NULL,NULL,CIF_FLIP));
+        assert(!timing.lists && !timing.states && m->flips==5);
+        CIF_SetPassProfile(device,NULL);
+    }
+#endif
     CIF_Close(device);
     assert(!m->objects && !m->livePalettes);
     printf("Mock driver %dx%d: %d draws, %d flips OK\n", MOCK_WIDTH, MOCK_HEIGHT,
